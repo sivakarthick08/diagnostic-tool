@@ -1,0 +1,37 @@
+# Node.js Dependencies
+# ====================
+# Never commit node_modules - it's huge and can be reinstalled from package.json
+node_modules/
+
+# Build Output
+# ============
+# Compiled JavaScript files - regenerated from TypeScript source
+dist/
+
+# Mastra Framework
+# ================
+# Internal cache and runtime files - auto-generated
+.mastra/
+
+# Environment Variables
+# ======================
+# CRITICAL: Contains API keys and secrets - NEVER COMMIT!
+.env
+
+# Log Files
+# =========
+# Runtime logs - not needed in version control
+*.log
+
+# macOS System Files
+# ==================
+# macOS metadata files - not needed in repository
+.DS_Store
+
+# Yarn Package Manager
+# ====================
+# Yarn cache and lock files (keep releases and plugins)
+.yarn/*
+!.yarn/releases
+!.yarn/plugins
+yarn-error.log
