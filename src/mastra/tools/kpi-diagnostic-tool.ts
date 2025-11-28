@@ -32,25 +32,30 @@ const kpiEntrySchema = z.object({
 });
 
 /**
- * Input schema for KPI diagnosis - accepts raw KPI array or structured parent-child
+ * Input schema for KPI diagnosis - accepts raw KPI array or structured parent-child-grandchild
  */
 const kpiDiagnosisInputSchema = z.object({
   kpi_data: z.union([
-    // Option 1: Structured parent-child format
+    // Option 1: Structured parent-child-grandchild format
     z.array(z.object({
       parent: z.array(kpiEntrySchema),
-      child: z.array(kpiEntrySchema).optional().default([])
+      child: z.array(z.object({
+        kpi: kpiEntrySchema,
+        grandchild: z.array(kpiEntrySchema).optional().default([])
+      })).optional().default([]),
+      // Legacy support: flat child array
+      childFlat: z.array(kpiEntrySchema).optional()
     })),
     // Option 2: Simple array of KPI entries (will be treated as parent KPIs)
     z.array(kpiEntrySchema)
-  ]).describe('Array of KPI data - either structured parent-child format or simple KPI array')
+  ]).describe('Array of KPI data - either structured parent-child-grandchild format or simple KPI array')
 });
 
 /**
  * Output schema for diagnostic results
  */
 const diagnosticOutputSchema = z.object({
-  mode: z.enum(['parent_child', 'single']),
+  mode: z.enum(['parent_child_grandchild', 'parent_child', 'single']),
   parent_kpi: z.string(),
   parent_trend: z.enum(['increasing', 'decreasing', 'neutral']),
   descriptive_layer: z.string().describe('2-4 lines describing what the KPI measures and why it matters'),
@@ -58,7 +63,14 @@ const diagnosticOutputSchema = z.object({
     child_kpi: z.string(),
     trend: z.enum(['increasing', 'decreasing', 'neutral']),
     impact_on_parent: z.enum(['high', 'medium', 'low', 'none']),
-    threshold_status: z.enum(['within', 'approaching', 'breached'])
+    threshold_status: z.enum(['within', 'approaching', 'breached']),
+    grandchild_impacts: z.array(z.object({
+      grandchild_kpi: z.string(),
+      trend: z.enum(['increasing', 'decreasing', 'neutral']),
+      impact_on_child: z.enum(['high', 'medium', 'low', 'none']),
+      impact_on_parent: z.enum(['high', 'medium', 'low', 'none']),
+      threshold_status: z.enum(['within', 'approaching', 'breached'])
+    })).optional().describe('Array of grandchild KPI impacts on this child. Empty array [] if no grandchildren')
   })).describe('Array of child KPI impacts. Must be empty array [] if no child KPIs exist'),
   root_cause_summary: z.string().describe('4-6 sentences with specific metrics and percentages'),
   diagnostic_summary: z.string().describe('Structured markdown with sections: **Current State Analysis:**, **Trend Analysis:**, **Root Cause Deep-Dive:**, **Business Impact Assessment:**, **Recommendations and Action Plan:** (with IMMEDIATE, SHORT-TERM, MEDIUM-TERM, LONG-TERM sub-sections), and confidence statement')
@@ -75,30 +87,18 @@ You are a KPI Diagnosis specialist focused on analyzing KPI performance data for
 ## Input Structure
 
 You will receive data as an array with the following structure:
-\`\`\`json
-[
-  {
-    "parent": [ ...standardized KPI entries... ],
-    "child": [ ...standardized KPI entries or empty array... ]
-  }
-]
-\`\`\`
+
+Array of objects, each containing:
+- "parent": array of standardized KPI entries
+- "child": array of objects with "kpi" and optional "grandchild" array
+- "childFlat": legacy flat child array (optional)
 
 Each KPI entry has this structure:
-\`\`\`json
-{
-  "kpi_name": "<string>",
-  "kpi_value": <number>,
-  "executed_at": "<ISO timestamp>",
-  "frequency": "<string>",        // e.g. 'daily', 'weekly', 'monthly'
-  "metadata": {
-    "unit": "<string>",
-    "threshold": <number>,
-    "department": "<string>",
-    "region": "<string>"
-  }
-}
-\`\`\`
+- kpi_name: string
+- kpi_value: number
+- executed_at: ISO timestamp
+- frequency: string (e.g. 'daily', 'weekly', 'monthly')
+- metadata: object with unit, threshold, department, region
 
 ---
 
@@ -107,14 +107,66 @@ Each KPI entry has this structure:
 ### 1. Determine Processing Mode
 
 First, examine the input to determine the analysis mode:
-- If the **"child"** array exists and contains data → **perform Parent–Child Diagnosis**
-- If **"child"** is missing or empty → **perform Single KPI Analysis** on "parent" only
+- If "child" array exists with nested "grandchild" data → perform Parent–Child–Grandchild Diagnosis (3-level hierarchy)
+- If the "child" array exists and contains data (but no grandchildren) → perform Parent–Child Diagnosis (2-level hierarchy)
+- If "child" is missing or empty → perform Single KPI Analysis on "parent" only
+
+Note: The system supports both:
+1. Nested child format: child array with kpi objects and grandchild arrays (preferred for grandchild support)
+2. Legacy flat format: childFlat array (backwards compatibility, no grandchild support)
 
 ---
 
-## Parent–Child Diagnosis Mode
+## Parent–Child–Grandchild Diagnosis Mode (3-Level Hierarchy)
 
-When child KPIs are present, perform a hierarchical diagnosis:
+When grandchild KPIs are present, perform a multi-level hierarchical diagnosis:
+
+### Step 1: Trend Detection (All Levels)
+For each KPI (parent, children, and grandchildren):
+- Analyze the time series of values (if multiple entries) or compare current vs previous
+- Classify trend as:
+  - **"increasing"**: Upward movement (>3% change)
+  - **"decreasing"**: Downward movement (>3% change)
+  - **"neutral"**: Minimal variation (<3% change)
+- Detect abnormal spikes or drops (>2 standard deviations from mean)
+
+### Step 2: Multi-Level Impact Correlation
+- **Grandchild → Child**: Examine how grandchild changes affect their parent child KPI
+- **Child → Parent**: Examine how child changes (influenced by grandchildren) affect the parent KPI
+- **Grandchild → Parent**: Calculate cascading impact (indirect influence through child)
+
+Estimate the influence level at each relationship:
+  - **"high"**: Strong correlation (>70% aligned movement)
+  - **"medium"**: Partial influence (40-70% aligned)
+  - **"low"**: Minor effect (10-40% aligned)
+  - **"none"**: No visible effect (<10% aligned)
+
+### Step 3: Cascading Causality Analysis
+- **If grandchild changes → check if child changes → check if parent changes** (cascading effect)
+- **If child changes but grandchildren stable** → Mark as *child-level anomaly*
+- **If parent changes but children/grandchildren don't** → Mark as *unexplained parent shift*
+- **If all three levels change in sync** → Mark as *cascading causal correlation*
+
+### Step 4: Threshold and Alerting (All Levels)
+For all KPIs (parent, child, grandchild), compare values with their thresholds:
+- **"within"**: Value < 90% of threshold
+- **"approaching"**: 90% ≤ Value < 100% of threshold
+- **"breached"**: Value ≥ threshold
+
+### Step 5: Multi-Level Diagnostic Summary
+Generate comprehensive analysis explaining:
+- Which KPI at which level changed and by how much
+- How grandchildren influenced their parent child KPIs
+- How children (influenced by grandchildren) affected the parent KPI
+- Cascading impact pathways and root causes
+- Threshold breach analysis at all levels
+- Prioritized recommendations based on the deepest root causes
+
+---
+
+## Parent–Child Diagnosis Mode (2-Level Hierarchy)
+
+When child KPIs are present (but no grandchildren), perform a hierarchical diagnosis:
 
 ### Step 1: Trend Detection
 For each KPI (parent and children):
@@ -174,7 +226,7 @@ Always produce a JSON summary matching this exact schema:
 
 \`\`\`json
 {
-  "mode": "parent_child" | "single",
+  "mode": "parent_child_grandchild" | "parent_child" | "single",
   "parent_kpi": "<name>",
   "parent_trend": "increasing" | "decreasing" | "neutral",
   "descriptive_layer": "<2-4 lines of contextual description about the KPI>",
@@ -183,11 +235,20 @@ Always produce a JSON summary matching this exact schema:
       "child_kpi": "<name>",
       "trend": "increasing" | "decreasing" | "neutral",
       "impact_on_parent": "high" | "medium" | "low" | "none",
-      "threshold_status": "within" | "approaching" | "breached"
+      "threshold_status": "within" | "approaching" | "breached",
+      "grandchild_impacts": [
+        {
+          "grandchild_kpi": "<name>",
+          "trend": "increasing" | "decreasing" | "neutral",
+          "impact_on_child": "high" | "medium" | "low" | "none",
+          "impact_on_parent": "high" | "medium" | "low" | "none",
+          "threshold_status": "within" | "approaching" | "breached"
+        }
+      ]
     }
   ],
-  "root_cause_summary": "<DETAILED multi-sentence causal explanation with specific metrics, percentages, correlations, and deep analysis>",
-  "diagnostic_summary": "<COMPREHENSIVE multi-paragraph diagnostic report with detailed insights, specific data points, trend analysis, business impact assessment, and actionable recommendations>"
+  "root_cause_summary": "<DETAILED multi-sentence causal explanation with specific metrics, percentages, correlations, and deep analysis across all hierarchy levels>",
+  "diagnostic_summary": "<COMPREHENSIVE multi-paragraph diagnostic report with detailed insights, specific data points, trend analysis, business impact assessment, and actionable recommendations covering all hierarchy levels>"
 }
 \`\`\`
 
@@ -238,8 +299,16 @@ The confidence in this analysis is [high/medium/low] based on [data quality fact
 
 **CRITICAL REQUIREMENTS for child_impacts:**
 - MUST be an empty array [] when mode is "single" or when no child KPIs are present
-- MUST include all child KPIs when mode is "parent_child" and child data exists
+- MUST include all child KPIs when mode is "parent_child" or "parent_child_grandchild" and child data exists
 - Each child impact must have all required fields: child_kpi, trend, impact_on_parent, threshold_status
+- When mode is "parent_child_grandchild", each child MUST have grandchild_impacts array (can be empty [] if no grandchildren for that specific child)
+
+**CRITICAL REQUIREMENTS for grandchild_impacts:**
+- MUST be an empty array [] or omitted when no grandchild KPIs exist for that child
+- MUST include all grandchild KPIs when they exist
+- Each grandchild impact must have: grandchild_kpi, trend, impact_on_child, impact_on_parent, threshold_status
+- impact_on_child: Direct impact on the immediate parent (child KPI)
+- impact_on_parent: Cascading/indirect impact on the top-level parent KPI
 
 ---
 
@@ -293,6 +362,16 @@ export const kpiDiagnosticTool = createTool({
           parent: kpi_data as any,
           child: []
         }];
+      } else if (kpi_data.length > 0 && 'childFlat' in kpi_data[0]) {
+        // Legacy support: convert childFlat to nested child format
+        console.log('   └─ Converting legacy childFlat format to nested child format');
+        normalizedData = kpi_data.map((item: any) => ({
+          parent: item.parent,
+          child: (item.childFlat || []).map((childKpi: any) => ({
+            kpi: childKpi,
+            grandchild: []
+          }))
+        }));
       }
       
       // Convert KPI data to string for AI processing
@@ -308,10 +387,15 @@ export const kpiDiagnosticTool = createTool({
       
       console.log('✅ KPI Diagnostic Tool: Analysis complete');
       
-      // Calculate total KPIs analyzed
+      // Calculate total KPIs analyzed (parent + child + grandchild)
       const totalKPIs = Array.isArray(normalizedData) 
-        ? normalizedData.reduce((acc: number, item: any) => 
-            acc + (item.parent?.length || 0) + (item.child?.length || 0), 0)
+        ? normalizedData.reduce((acc: number, item: any) => {
+            const parentCount = item.parent?.length || 0;
+            const childCount = item.child?.length || 0;
+            const grandchildCount = (item.child || []).reduce((sum: number, c: any) => 
+              sum + (c.grandchild?.length || 0), 0);
+            return acc + parentCount + childCount + grandchildCount;
+          }, 0)
         : 0;
       
       // The result.object is already validated against the schema

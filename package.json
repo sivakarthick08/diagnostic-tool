@@ -7,7 +7,8 @@
     "dev": "mastra dev",
     "build": "mastra build",
     "start": "mastra start",
-    "test": "tsx test-tool.ts"
+    "test": "tsx test-tool.ts",
+    "test:grandchild": "tsx test-grandchild.ts"
   },
   "dependencies": {
     "@ai-sdk/openai": "^1.3.24",
